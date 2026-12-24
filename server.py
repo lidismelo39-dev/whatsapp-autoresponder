@@ -570,7 +570,7 @@ def buscar_canciones(consulta):
             url=(base+"/api/v1/search?q="+urllib.parse.quote(consulta)
                  +"&type=video&region=ES")
             req=urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=5) as r:
+            with urllib.request.urlopen(req, timeout=10) as r:
                 datos=json.loads(r.read())
             salida=[]
             for d in datos:
@@ -595,7 +595,12 @@ def ofrecer_cinco(consulta, chat_id, nombre):
         limpia=re.sub(r"(?i)\bmesa\s*\d{1,3}\b","",consulta).strip(" -–—")
     opciones=buscar_canciones(limpia)
     if not opciones:
-        return pedir_cancion(consulta, chat_id, nombre)
+        opciones=buscar_canciones(limpia)
+    if not opciones:
+        esperando_cancion[chat_id]=True
+        return ["🎵 No pude buscar canciones ahora mismo. "
+                "Escribe otra vez el nombre del cantante o de la canción "
+                "y te doy 5 opciones para escoger."]
     for o in opciones:
         o["mesa"]=mesa
     esperando_eleccion[chat_id]=opciones
