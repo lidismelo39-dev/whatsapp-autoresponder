@@ -152,8 +152,11 @@ def parsear_items(texto):
     return items
 
 
+def pin_actual():
+    return str((menu_guardado.get("config") or {}).get("pin") or MENU_PIN)
+
 def guardar_con_pin(original):
-    texto = re.sub(r"(?<!\d)" + re.escape(MENU_PIN) + r"(?!\d)", "", original)
+    texto = re.sub(r"(?<!\d)" + re.escape(pin_actual()) + r"(?!\d)", "", original)
     texto = re.sub(r"(?i)\bpin\b\s*:?", "", texto).strip(" \n-–—:")
     if normalizar(texto) in ("borrar", "vaciar", "eliminar"):
         with lock:
@@ -181,7 +184,7 @@ def guardar_con_pin(original):
                     "con las estrellas de Google."]
         return ["📌 Para guardar la carta mándame el PIN y el menú con "
                 "precios, una línea por producto. Ejemplo:\n"
-                f"{MENU_PIN}\nCARTA\nPincho de tortilla 2,50 €\n"
+                f"{pin_actual()}\nCARTA\nPincho de tortilla 2,50 €\n"
                 "Caña 1,80 €\nVino tinto 2,00 €\n\n"
                 "⭐ Y para las reseñas, mándame el PIN y el enlace "
                 "del local en Google."]
@@ -440,8 +443,11 @@ def pedir_cancion(texto_original, chat_id, nombre):
         posicion = len(estado["cola"])
         guardar("cola.json", estado)
     extra = f" (mesa {mesa})" if mesa else ""
+    vuelta = ("\nEscribe *menú del dueño* para volver a tus opciones."
+              if es_dueno(chat_id) else "")
     return [f"✅ «{titulo}»{extra} entró en la cola en la posición {posicion}.\n"
-            "Escribe *mi turno* para ver cómo va o *cola* para ver la lista."]
+            "Escribe *mi turno* para ver cómo va o *cola* para ver la lista."
+            + vuelta]
 
 
 def mi_turno(chat_id):
@@ -534,8 +540,9 @@ def menu_dueno():
             "4️⃣ Lista de canciones (suena cuando no hay pedidos)\n"
             "5️⃣ Ver las reservas\n"
             "6️⃣ Enlace de reseñas de Google\n"
-            "7️⃣ Pedir una canción\n\n"
-            "Escribe el número. Para volver aquí escribe *servicios*.")
+            "7️⃣ Pedir una canción\n"
+            "8️⃣ Cambiar mi PIN\n\n"
+            "Escribe el número. Para volver aquí escribe *menú del dueño*.")
 
 def guardar_lista(texto):
     lineas=[re.sub(r"^\s*\d+[.)-]\s*","",l).strip(" -–—•·*")
@@ -601,10 +608,10 @@ def paso_dueno(chat_id, sender, original):
     accion=esperando_dueno.get(chat_id)
     if accion=="carta":
         esperando_dueno.pop(chat_id,None)
-        return guardar_con_pin(MENU_PIN+"\nCARTA\n"+original)
+        return guardar_con_pin(pin_actual()+"\nCARTA\n"+original)
     if accion=="menu_dia":
         esperando_dueno.pop(chat_id,None)
-        return guardar_con_pin(MENU_PIN+"\nMENÚ DEL DÍA\n"+original)
+        return guardar_con_pin(pin_actual()+"\nMENÚ DEL DÍA\n"+original)
     if accion=="frecuencia":
         if msg in ("1","cada dia","todos los dias","diario"):
             with lock:
@@ -630,7 +637,16 @@ def paso_dueno(chat_id, sender, original):
         return ["✅ Lista guardada con "+str(len(items))+" canción(es). Sonará cuando no haya pedidos en la cola.\n\n"+menu_dueno()]
     if accion=="resena":
         esperando_dueno.pop(chat_id,None)
-        return guardar_con_pin(MENU_PIN+" "+original)
+        return guardar_con_pin(pin_actual()+" "+original)
+    if accion=="cambiar_pin":
+        nuevo=re.sub(r"\D","",original)
+        if not (4 <= len(nuevo) <= 8):
+            return ["El PIN nuevo tiene que tener entre 4 y 8 números. Escríbelo otra vez, solo números."]
+        with lock:
+            menu_guardado.setdefault("config",{})["pin"]=nuevo
+            guardar("menu.json",menu_guardado)
+        esperando_dueno.pop(chat_id,None)
+        return ["✅ PIN cambiado. Tu PIN nuevo es "+nuevo+". El anterior ya no sirve.\n\n"+menu_dueno()]
     if msg in ("1","carta"):
         esperando_dueno[chat_id]="carta"
         return ["📋 Mándame la carta completa, una línea por producto con su precio. Ejemplo:\nPincho de tortilla 2,50 €\nCaña 1,80 €"]
@@ -652,6 +668,9 @@ def paso_dueno(chat_id, sender, original):
     if msg=="7":
         esperando_cancion[chat_id]=True
         return [R["pedir_cancion"]]
+    if msg in ("8","cambiar pin","cambiar mi pin"):
+        esperando_dueno[chat_id]="cambiar_pin"
+        return ["🔑 Escríbeme tu PIN nuevo, solo números, de 4 a 8 cifras. El anterior dejará de servir."]
     return [menu_dueno()]
 
 # ---------- Flujo principal ----------
@@ -662,10 +681,10 @@ def responder(mensaje, chat_id, sender=""):
     nombre = sender if sender and not re.fullmatch(r"[\d+\s-]+", sender) else ""
 
     # Dueño: cualquier mensaje que lleve el PIN se guarda como menú.
-    if MENU_PIN and re.search(r"(?<!\d)" + re.escape(MENU_PIN) + r"(?!\d)",
+    if pin_actual() and re.search(r"(?<!\d)" + re.escape(pin_actual()) + r"(?!\d)",
                               original):
         registrar_dueno(chat_id)
-        resto=re.sub(r"(?<!\d)"+re.escape(MENU_PIN)+r"(?!\d)","",original).strip(" \n-–—:")
+        resto=re.sub(r"(?<!\d)"+re.escape(pin_actual())+r"(?!\d)","",original).strip(" \n-–—:")
         if not resto or normalizar(resto) in ("pin","dueno","dueño"):
             return ["✅ Te guardé como dueño del bar.\n\n"+menu_dueno()]
         if normalizar(resto).startswith("lista"):
@@ -681,7 +700,7 @@ def responder(mensaje, chat_id, sender=""):
         return ["🔒 Código admin incorrecto."]
 
     # Reiniciar el chat en cualquier momento.
-    if msg in ("servicios", "inicio", "reiniciar", "volver", "menu principal", "0"):
+    if msg in ("servicios", "inicio", "reiniciar", "volver", "menu principal", "menu del dueno", "0"):
         esperando_opcion[chat_id]=True
         esperando_cancion.pop(chat_id,None)
         esperando_eleccion.pop(chat_id,None)
@@ -710,6 +729,7 @@ def responder(mensaje, chat_id, sender=""):
 
     # Dueño ya reconocido: menú distinto, sin mensajes de cliente.
     if es_dueno(chat_id) and chat_id not in reserva_en_curso \
+            and not esperando_cancion.get(chat_id) \
             and not re.match(r"(?:pedir|pon|poner)\s+", msg) \
             and not youtube_id(original):
         return paso_dueno(chat_id, sender, original)
@@ -828,6 +848,10 @@ def responder(mensaje, chat_id, sender=""):
         return pedir_cancion(original, chat_id, nombre)
     if esperando_cancion.get(chat_id):
         esperando_cancion[chat_id] = False
+        return ofrecer_cinco(original, chat_id, nombre)
+    # Nombre del cantante o palabra suelta (ej. «Bad Bunny»): dar 5 opciones.
+    if len(msg.split()) <= 8:
+        esperando_opcion[chat_id] = False
         return ofrecer_cinco(original, chat_id, nombre)
     return [R["sin_entender"]]
 
