@@ -57,7 +57,7 @@ with open(os.path.join(HERE, "respuestas.json"), encoding="utf-8") as f:
     R = json.load(f)
 SECRET = os.environ.get("AR_SECRET", "")
 ADMIN_CODE = os.environ.get("BAR_ADMIN_CODE", "")
-MENU_PIN = os.environ.get("BAR_MENU_PIN", "") or ADMIN_CODE or "1234"
+MENU_PIN = os.environ.get("BAR_MENU_PIN", "") or ADMIN_CODE or "1224"
 GOOGLE_REVIEW_URL = (os.environ.get("BAR_GOOGLE_REVIEW_URL", "")
                      or os.environ.get("GOOGLE_REVIEW_URL", "")
                      or R.get("google_review_url", "")).strip()
@@ -68,6 +68,8 @@ lock = threading.Lock()
 esperando_opcion = {}    # chat_id -> True tras mostrar servicios
 esperando_cancion = {}   # chat_id -> True tras elegir música
 reserva_en_curso = {}    # chat_id -> dict con los pasos de la reserva
+esperando_eleccion = {}  # chat_id -> 5 canciones para escoger (1-5)
+esperando_dueno = {}     # chat_id -> acción del menú del dueño
 
 
 def cargar(nombre, defecto):
@@ -87,7 +89,9 @@ def guardar(nombre, datos):
 
 estado = cargar("cola.json", {"sonando": None, "cola": [], "abierto": True,
                               "siguiente_id": 1})
-menu_guardado = cargar("menu.json", {"carta": None, "menu_dia": None})
+menu_guardado = cargar("menu.json", {"carta": None, "menu_dia": None,
+                                     "lista_predeterminada": [],
+                                     "duenos": [], "config": {}})
 reservas = cargar("reservas.json", {"lista": [], "siguiente_id": 1})
 
 
@@ -254,7 +258,8 @@ def texto_reserva(r):
     estado_txt = {"pendiente": "⏳ pendiente de confirmar",
                   "confirmada": "✅ confirmada",
                   "cancelada": "❌ cancelada"}.get(r["estado"], r["estado"])
-    return (f"Reserva nº {r['id']}: {r['nombre']}, {r['personas']} "
+    tel = f", tel. {r['telefono']}" if r.get("telefono") else ""
+    return (f"Reserva nº {r['id']}: {r['nombre']}{tel}, {r['personas']} "
             f"persona(s), {r['dia']} a las {r['hora']} — {estado_txt}")
 
 
@@ -309,6 +314,12 @@ def paso_reserva(chat_id, sender, original):
     paso = datos.get("paso")
     if paso == "nombre" and "nombre" not in datos:
         datos["nombre"] = original.strip()[:40]
+    elif paso == "telefono" and "telefono" not in datos:
+        digitos = re.sub(r"\D", "", original)
+        if len(digitos) >= 9:
+            datos["telefono"] = original.strip()[:20]
+        else:
+            return ["Dime un número de teléfono válido, por ejemplo *600 123 456*."]
     elif paso == "personas" and "personas" not in datos:
         m = re.search(r"\d{1,2}", msg)
         if m:
@@ -327,7 +338,8 @@ def paso_reserva(chat_id, sender, original):
         return ["¿Para cuántas personas? Dime un número, por ejemplo *4*."]
 
     for campo, pregunta in (
-            ("nombre", "📅 Vamos a reservar. ¿A nombre de quién?"),
+            ("nombre", "📅 Vamos a reservar. ¿Cuál es tu nombre completo?"),
+            ("telefono", "¿Cuál es tu número de teléfono?"),
             ("personas", "¿Para cuántas personas?"),
             ("dia", "¿Qué día? Puedes decir *hoy*, *mañana* o una fecha."),
             ("hora", "¿A qué hora? Por ejemplo *21:30*.")):
@@ -335,8 +347,9 @@ def paso_reserva(chat_id, sender, original):
             datos["paso"] = campo
             return [pregunta]
     reserva_en_curso.pop(chat_id, None)
-    r = crear_reserva(chat_id, sender, {k: datos[k] for k in
-                                        ("nombre", "personas", "dia", "hora")})
+    r = crear_reserva(chat_id, sender, {k: datos.get(k, "") for k in
+                                        ("nombre", "telefono", "personas",
+                                         "dia", "hora")})
     return [f"✅ ¡Reserva recibida! {texto_reserva(r)}.\n"
             "El bar la ve ahora mismo en su pantalla y te la confirma. "
             "Escribe *mi reserva* para verla o *cancelar reserva* "
@@ -501,6 +514,146 @@ def admin(comando, resto=""):
             "confirmar <nº>, cancelar <nº>."]
 
 
+
+# ---------- Dueño del bar (PIN) y lista predeterminada ----------
+
+def es_dueno(chat_id):
+    return bool(chat_id) and chat_id in (menu_guardado.get("duenos") or [])
+
+def registrar_dueno(chat_id):
+    if chat_id and not es_dueno(chat_id):
+        with lock:
+            menu_guardado.setdefault("duenos", []).append(chat_id)
+            guardar("menu.json", menu_guardado)
+
+def menu_dueno():
+    return ("🔑 *Menú del dueño*\n"
+            "1️⃣ Guardar la carta con precios\n"
+            "2️⃣ Guardar el menú del día\n"
+            "3️⃣ ¿Cada cuánto cambia el menú del día?\n"
+            "4️⃣ Lista de canciones (suena cuando no hay pedidos)\n"
+            "5️⃣ Ver las reservas\n"
+            "6️⃣ Enlace de reseñas de Google\n"
+            "7️⃣ Pedir una canción\n\n"
+            "Escribe el número. Para volver aquí escribe *servicios*.")
+
+def guardar_lista(texto):
+    lineas=[re.sub(r"^\s*\d+[.)-]\s*","",l).strip(" -–—•·*")
+            for l in texto.splitlines()]
+    lineas=[l for l in lineas if len(l)>=2 and normalizar(l) not in
+            ("lista de canciones","lista","canciones")]
+    if not lineas:
+        return None
+    items=[]
+    for titulo in lineas[:100]:
+        vid=youtube_id(titulo)
+        items.append({"titulo": (titulo_youtube(vid) or titulo) if vid else titulo,
+                      "youtube_id": vid, "mesa": None, "nombre": "Bar",
+                      "busqueda_url": "https://www.youtube.com/results?search_query="
+                      + urllib.parse.quote(titulo)})
+    with lock:
+        menu_guardado["lista_predeterminada"]=items
+        guardar("menu.json", menu_guardado)
+    return items
+
+def buscar_canciones(consulta):
+    """5 resultados reales de YouTube sin clave (Invidious público)."""
+    for base in ("https://yt.chocolatemoo53.com",):
+        try:
+            url=(base+"/api/v1/search?q="+urllib.parse.quote(consulta)
+                 +"&type=video&region=ES")
+            req=urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                datos=json.loads(r.read())
+            salida=[]
+            for d in datos:
+                if d.get("type")=="video" and d.get("title") and d.get("videoId"):
+                    salida.append({"titulo": d["title"], "youtube_id": d["videoId"]})
+                if len(salida)>=5:
+                    break
+            if salida:
+                return salida
+        except Exception:
+            pass
+    return []
+
+def ofrecer_cinco(consulta, chat_id, nombre):
+    if youtube_id(consulta):
+        return pedir_cancion(consulta, chat_id, nombre)
+    mesa=None
+    m=re.search(r"\bmesa\s*(\d{1,3})\b", normalizar(consulta))
+    limpia=consulta
+    if m:
+        mesa=m.group(1)
+        limpia=re.sub(r"(?i)\bmesa\s*\d{1,3}\b","",consulta).strip(" -–—")
+    opciones=buscar_canciones(limpia)
+    if not opciones:
+        return pedir_cancion(consulta, chat_id, nombre)
+    for o in opciones:
+        o["mesa"]=mesa
+    esperando_eleccion[chat_id]=opciones
+    lineas=[f"{i}. {o['titulo']}" for i,o in enumerate(opciones,1)]
+    return ["🎵 Escoge una canción escribiendo su número:\n" + "\n".join(lineas)
+            + "\n\nEscribe *servicios* para volver al inicio."]
+
+def paso_dueno(chat_id, sender, original):
+    msg=normalizar(original)
+    accion=esperando_dueno.get(chat_id)
+    if accion=="carta":
+        esperando_dueno.pop(chat_id,None)
+        return guardar_con_pin(MENU_PIN+"\nCARTA\n"+original)
+    if accion=="menu_dia":
+        esperando_dueno.pop(chat_id,None)
+        return guardar_con_pin(MENU_PIN+"\nMENÚ DEL DÍA\n"+original)
+    if accion=="frecuencia":
+        if msg in ("1","cada dia","todos los dias","diario"):
+            with lock:
+                menu_guardado.setdefault("config",{})["menu_frecuencia"]="cada día"
+                guardar("menu.json",menu_guardado)
+            esperando_dueno.pop(chat_id,None)
+            return ["✅ Guardado: el menú del día cambia cada día.\n\n"+menu_dueno()]
+        if msg in ("2","dias concretos","dias especificos"):
+            esperando_dueno[chat_id]="frecuencia_dias"
+            return ["¿Qué días cambia? Escríbelo, por ejemplo: *sábado y domingo*."]
+        return ["Escribe *1* si cambia cada día o *2* si cambia días concretos."]
+    if accion=="frecuencia_dias":
+        with lock:
+            menu_guardado.setdefault("config",{})["menu_frecuencia"]=original.strip()[:80]
+            guardar("menu.json",menu_guardado)
+        esperando_dueno.pop(chat_id,None)
+        return [f"✅ Guardado: el menú del día cambia {original.strip()}.\n\n"+menu_dueno()]
+    if accion=="lista":
+        esperando_dueno.pop(chat_id,None)
+        items=guardar_lista(original)
+        if not items:
+            return ["No vi canciones. Escribe *servicios* y elige la opción 4 otra vez."]
+        return ["✅ Lista guardada con "+str(len(items))+" canción(es). Sonará cuando no haya pedidos en la cola.\n\n"+menu_dueno()]
+    if accion=="resena":
+        esperando_dueno.pop(chat_id,None)
+        return guardar_con_pin(MENU_PIN+" "+original)
+    if msg in ("1","carta"):
+        esperando_dueno[chat_id]="carta"
+        return ["📋 Mándame la carta completa, una línea por producto con su precio. Ejemplo:\nPincho de tortilla 2,50 €\nCaña 1,80 €"]
+    if msg in ("2","menu del dia"):
+        esperando_dueno[chat_id]="menu_dia"
+        return ["🍽️ Mándame el menú del día completo, con precios si los tiene."]
+    if msg=="3":
+        esperando_dueno[chat_id]="frecuencia"
+        return ["¿El menú del día cambia *1* cada día o *2* días concretos (por ejemplo sábado y domingo)?"]
+    if msg in ("4","lista de canciones","lista"):
+        esperando_dueno[chat_id]="lista"
+        return ["🎵 Mándame las canciones de la lista, una por línea. Sonarán cuando no haya pedidos."]
+    if msg in ("5","reservas","ver reservas"):
+        activas=[r for r in reservas["lista"] if r["estado"]!="cancelada"]
+        return ["\n".join(texto_reserva(r) for r in activas[-15:]) if activas else "No hay reservas."]
+    if msg=="6":
+        esperando_dueno[chat_id]="resena"
+        return ["⭐ Pégame el enlace del local en Google para pedir las estrellas al terminar."]
+    if msg=="7":
+        esperando_cancion[chat_id]=True
+        return [R["pedir_cancion"]]
+    return [menu_dueno()]
+
 # ---------- Flujo principal ----------
 
 def responder(mensaje, chat_id, sender=""):
@@ -511,6 +664,14 @@ def responder(mensaje, chat_id, sender=""):
     # Dueño: cualquier mensaje que lleve el PIN se guarda como menú.
     if MENU_PIN and re.search(r"(?<!\d)" + re.escape(MENU_PIN) + r"(?!\d)",
                               original):
+        registrar_dueno(chat_id)
+        resto=re.sub(r"(?<!\d)"+re.escape(MENU_PIN)+r"(?!\d)","",original).strip(" \n-–—:")
+        if not resto or normalizar(resto) in ("pin","dueno","dueño"):
+            return ["✅ Te guardé como dueño del bar.\n\n"+menu_dueno()]
+        if normalizar(resto).startswith("lista"):
+            items=guardar_lista(re.sub(r"(?i)^lista( de canciones)?\s*:?","",resto))
+            if items:
+                return [f"✅ Lista guardada con {len(items)} canción(es).\n\n"+menu_dueno()]
         return guardar_con_pin(original)
 
     m = re.match(r"admin\s+(\S+)\s+(\w+)(?:\s+(\S+))?", msg)
@@ -518,6 +679,40 @@ def responder(mensaje, chat_id, sender=""):
         if ADMIN_CODE and m.group(1) == ADMIN_CODE:
             return admin(m.group(2), m.group(3) or "")
         return ["🔒 Código admin incorrecto."]
+
+    # Reiniciar el chat en cualquier momento.
+    if msg in ("servicios", "inicio", "reiniciar", "volver", "menu principal", "0"):
+        esperando_opcion[chat_id]=True
+        esperando_cancion.pop(chat_id,None)
+        esperando_eleccion.pop(chat_id,None)
+        esperando_dueno.pop(chat_id,None)
+        reserva_en_curso.pop(chat_id,None)
+        return [menu_dueno()] if es_dueno(chat_id) else [R["servicios"]]
+
+    # Elección entre las 5 canciones ofrecidas.
+    if chat_id in esperando_eleccion and msg in ("1","2","3","4","5"):
+        opciones=esperando_eleccion.pop(chat_id)
+        elegida=opciones[int(msg)-1]
+        texto=(f"mesa {elegida['mesa']} " if elegida.get("mesa") else "") \
+            + f"https://www.youtube.com/watch?v={elegida['youtube_id']}"
+        return pedir_cancion(texto, chat_id, nombre)
+
+    # Lista predeterminada del dueño.
+    if msg.startswith("lista de canciones") or msg=="lista":
+        if es_dueno(chat_id):
+            resto=re.sub(r"(?i)^lista( de canciones)?\s*:?","",original).strip()
+            if resto:
+                items=guardar_lista(resto)
+                return [f"✅ Lista guardada con {len(items)} canción(es)."] if items else [menu_dueno()]
+            esperando_dueno[chat_id]="lista"
+            return ["🎵 Mándame las canciones de la lista, una por línea."]
+        return ["🔑 Esa opción es del dueño del bar. Primero manda el PIN."]
+
+    # Dueño ya reconocido: menú distinto, sin mensajes de cliente.
+    if es_dueno(chat_id) and chat_id not in reserva_en_curso \
+            and not re.match(r"(?:pedir|pon|poner)\s+", msg) \
+            and not youtube_id(original):
+        return paso_dueno(chat_id, sender, original)
 
     # Reserva en curso: el siguiente mensaje es el dato que falta.
     if chat_id in reserva_en_curso:
@@ -627,13 +822,13 @@ def responder(mensaje, chat_id, sender=""):
     if m:
         esperando_cancion[chat_id] = False
         texto = (f"mesa {m.group(1)} " if m.group(1) else "") + m.group(2)
-        return pedir_cancion(texto, chat_id, nombre)
+        return ofrecer_cinco(texto, chat_id, nombre)
     if youtube_id(original):
         esperando_cancion[chat_id] = False
         return pedir_cancion(original, chat_id, nombre)
     if esperando_cancion.get(chat_id):
         esperando_cancion[chat_id] = False
-        return pedir_cancion(original, chat_id, nombre)
+        return ofrecer_cinco(original, chat_id, nombre)
     return [R["sin_entender"]]
 
 
@@ -700,6 +895,18 @@ cargar();setInterval(cargar,3000);
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers",
+                         "Content-Type, X-Api-Key")
+
     def do_GET(self):
         ruta = urllib.parse.urlparse(self.path).path
         if ruta == "/panel":
@@ -714,6 +921,8 @@ class Handler(BaseHTTPRequestHandler):
                 datos = {"sonando": vista_publica(estado["sonando"]),
                          "cola": [vista_publica(i) for i in estado["cola"]],
                          "abierto": estado["abierto"],
+                         "lista_predeterminada": list(
+                             menu_guardado.get("lista_predeterminada") or []),
                          "reservas": list(reservas["lista"])}
             self._json(200, datos)
         elif ruta == "/reservas":
@@ -722,9 +931,35 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "servicio": "whatsapp-bar"})
 
     def do_POST(self):
+        ruta = urllib.parse.urlparse(self.path).path
+        if ruta == "/reservas":
+            try:
+                largo = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(largo) or b"{}")
+            except Exception:
+                data = {}
+            def campo(*nombres):
+                for n in nombres:
+                    if data.get(n) not in (None, ""):
+                        return str(data[n]).strip()
+                return ""
+            datos = {"nombre": campo("nombre", "name", "nombre_completo")[:60],
+                     "telefono": campo("telefono", "teléfono", "phone")[:20],
+                     "personas": campo("personas", "people", "num_personas"),
+                     "dia": campo("dia", "día", "fecha", "date")[:30],
+                     "hora": campo("hora", "time")[:10]}
+            try:
+                datos["personas"] = int(re.search(r"\d+", datos["personas"]).group())
+            except Exception:
+                datos["personas"] = 0
+            if not datos["nombre"] or not datos["dia"] or not datos["hora"] \
+                    or not 1 <= datos["personas"] <= 30:
+                return self._json(400, {"error": "faltan datos de la reserva",
+                                        "reserva": None})
+            r = crear_reserva("bolt", datos["telefono"], datos)
+            return self._json(201, {"ok": True, "reserva": r})
         if SECRET and self.headers.get("X-Api-Key") != SECRET:
             return self._json(403, {"error": "clave incorrecta"})
-        ruta = urllib.parse.urlparse(self.path).path
         if ruta in ("/siguiente", "/terminada"):
             return self._json(200, {"sonando": avanzar()})
         m = re.fullmatch(r"/reservas/(\d+)/(confirmar|cancelar)", ruta)
@@ -747,6 +982,7 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, codigo, obj):
         cuerpo = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(codigo)
+        self._cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(cuerpo)))
         self.end_headers()
