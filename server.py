@@ -564,7 +564,36 @@ def guardar_lista(texto):
     return items
 
 def buscar_canciones(consulta):
-    """5 resultados reales de YouTube sin clave (Invidious público)."""
+    """5 resultados reales de YouTube sin clave: página de resultados
+    de YouTube y, si falla, Invidious público."""
+    try:
+        url=("https://www.youtube.com/results?search_query="
+             +urllib.parse.quote(consulta)+"&sp=EgIQAQ%253D%253D&hl=es&gl=ES")
+        req=urllib.request.Request(url, headers={
+            "User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Accept-Language":"es-ES"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            html=r.read().decode("utf-8","ignore")
+        salida=[]; vistos=set()
+        for vid,titulo in re.findall(
+                r'"videoRenderer":\{"videoId":"([\w-]{11})".*?"title":\{"runs":\[\{"text":"(.*?)"\}',
+                html):
+            if vid in vistos:
+                continue
+            vistos.add(vid)
+            try:
+                titulo=json.loads('"'+titulo+'"')
+            except Exception:
+                pass
+            if len(titulo.split())<3:
+                continue
+            salida.append({"titulo": titulo, "youtube_id": vid})
+            if len(salida)>=5:
+                break
+        if salida:
+            return salida
+    except Exception:
+        pass
     for base in ("https://yt.chocolatemoo53.com",):
         try:
             url=(base+"/api/v1/search?q="+urllib.parse.quote(consulta)
