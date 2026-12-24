@@ -1,0 +1,18 @@
+{
+ "cerrado": "🔒 Ahora mismo no se aceptan pedidos de canciones. Prueba más tarde.",
+ "cola_vacia": "🎵 La cola está vacía. Pide la primera con *pedir* + canción.",
+ "despedida": "¡De nada! 🍻 Gracias por escribirnos.",
+ "google_review_url": "https://search.google.com/local/writereview?placeid=ChIJz_pRsZvDTw0RvBngLmhoYKY",
+ "gracias": "¡De nada! 🎵 Que suene bien.",
+ "resena_google": "⭐ ¿Nos ayudas? Califica nuestro servicio de atención con las estrellas de Google aquí:\n{enlace}",
+ "max_cola": 50,
+ "max_por_persona": 2,
+ "menu": "Escribe *servicios* para ver las opciones.",
+ "nombre_bar": "el bar",
+ "pedir_cancion": "🎧 Dime el nombre de la canción y el artista, o pega el enlace de YouTube.",
+ "saludo": "¡Hola %first_name%! 🎵 Bienvenido a la música del bar.\nEscribe *pedir* + el nombre de la canción. Ejemplo:\n*pedir Shakira Waka Waka*\nTambién puedes pegar un enlace de YouTube.",
+ "sin_entender": "No te entendí 😅 Escribe *servicios* para ver las opciones: música, carta, menú del día y reservar mesa.",
+ "sin_pedido": "No tienes ninguna canción en la cola. Pide una con *pedir* + canción.",
+ "servicios": "Esto es lo que ofrecemos 🍻\n1️⃣ Música del bar: pedir una canción\n2️⃣ Carta con precios\n3️⃣ Menú del día\n4️⃣ Reservar mesa\n5️⃣ Ver la cola de música\n\nEscribe el número, o directamente: *pedir* + canción, *carta*, *menú del día* o *reservar*.",
+ "sin_carta": "Aún no tengo la carta guardada 😅 El dueño la está preparando. Escribe *servicios* para ver lo demás."
+}
