@@ -266,6 +266,20 @@ def texto_reserva(r):
             f"persona(s), {r['dia']} a las {r['hora']} — {estado_txt}")
 
 
+def mesas_total():
+    try:
+        return max(0, int(menu_guardado.get("config",{}).get("mesas", 0)))
+    except Exception:
+        return 0
+
+
+def mesas_ocupadas(dia, hora):
+    return sum(1 for r in reservas["lista"]
+               if r["estado"] != "cancelada"
+               and normalizar(str(r.get("dia",""))) == normalizar(str(dia))
+               and str(r.get("hora","")) == str(hora))
+
+
 def crear_reserva(chat_id, sender, datos):
     with lock:
         r = {"id": reservas["siguiente_id"], "chat_id": chat_id,
@@ -349,6 +363,12 @@ def paso_reserva(chat_id, sender, original):
         if campo not in datos:
             datos["paso"] = campo
             return [pregunta]
+    total = mesas_total()
+    if total and mesas_ocupadas(datos.get("dia"), datos.get("hora")) >= total:
+        reserva_en_curso.pop(chat_id, None)
+        return [f"😔 Lo siento, para el {datos.get('dia')} a las "
+                f"{datos.get('hora')} ya están todas las mesas reservadas. "
+                "Prueba con otra hora o escribe *servicios*."]
     reserva_en_curso.pop(chat_id, None)
     r = crear_reserva(chat_id, sender, {k: datos.get(k, "") for k in
                                         ("nombre", "telefono", "personas",
@@ -356,7 +376,7 @@ def paso_reserva(chat_id, sender, original):
     return [f"✅ ¡Reserva recibida! {texto_reserva(r)}.\n"
             "El bar la ve ahora mismo en su pantalla y te la confirma. "
             "Escribe *mi reserva* para verla o *cancelar reserva* "
-            "para anularla."]
+            "para anularla.\n\n" + texto_resena()]
 
 
 # ---------- Música del bar ----------
@@ -541,7 +561,8 @@ def menu_dueno():
             "5️⃣ Ver las reservas\n"
             "6️⃣ Enlace de reseñas de Google\n"
             "7️⃣ Pedir una canción\n"
-            "8️⃣ Cambiar mi PIN\n\n"
+            "8️⃣ Cambiar mi PIN\n"
+            "9️⃣ ¿Cuántas mesas tiene el bar?\n\n"
             "Escribe el número. Para volver aquí escribe *menú del dueño*.")
 
 def guardar_lista(texto):
@@ -640,6 +661,15 @@ def ofrecer_cinco(consulta, chat_id, nombre):
 def paso_dueno(chat_id, sender, original):
     msg=normalizar(original)
     accion=esperando_dueno.get(chat_id)
+    if accion=="mesas":
+        m=re.search(r"\d{1,3}", msg)
+        if not m:
+            return ["Dime cuántas mesas tiene el bar, solo el número. Ejemplo: *12*"]
+        with lock:
+            menu_guardado.setdefault("config",{})["mesas"]=int(m.group())
+            guardar("menu.json",menu_guardado)
+        esperando_dueno.pop(chat_id,None)
+        return [f"✅ Guardado: el bar tiene {m.group()} mesas. Cuando estén todas reservadas a una hora, ya no acepto más reservas para esa hora.\n\n"+menu_dueno()]
     if accion=="carta":
         esperando_dueno.pop(chat_id,None)
         return guardar_con_pin(pin_actual()+"\nCARTA\n"+original)
@@ -702,6 +732,10 @@ def paso_dueno(chat_id, sender, original):
     if msg=="7":
         esperando_cancion[chat_id]=True
         return [R["pedir_cancion"]]
+    if msg in ("9","mesas","cuantas mesas"):
+        esperando_dueno[chat_id]="mesas"
+        actual=mesas_total()
+        return [f"🪑 ¿Cuántas mesas tiene el bar?"+(f" Ahora mismo tengo guardadas {actual}." if actual else "")+" Escríbeme solo el número, por ejemplo *12*."]
     if msg in ("8","cambiar pin","cambiar mi pin"):
         esperando_dueno[chat_id]="cambiar_pin"
         return ["🔑 Escríbeme tu PIN nuevo, solo números, de 4 a 8 cifras. El anterior dejará de servir."]
@@ -981,10 +1015,12 @@ class Handler(BaseHTTPRequestHandler):
                          "abierto": estado["abierto"],
                          "lista_predeterminada": list(
                              menu_guardado.get("lista_predeterminada") or []),
-                         "reservas": list(reservas["lista"])}
+                         "reservas": list(reservas["lista"]),
+                         "mesas_total": mesas_total()}
             self._json(200, datos)
         elif ruta == "/reservas":
-            self._json(200, {"reservas": list(reservas["lista"])})
+            self._json(200, {"reservas": list(reservas["lista"]),
+                         "mesas_total": mesas_total()})
         else:
             self._json(200, {"ok": True, "servicio": "whatsapp-bar"})
 
@@ -1014,8 +1050,25 @@ class Handler(BaseHTTPRequestHandler):
                     or not 1 <= datos["personas"] <= 30:
                 return self._json(400, {"error": "faltan datos de la reserva",
                                         "reserva": None})
+            total = mesas_total()
+            if total and mesas_ocupadas(datos["dia"], datos["hora"]) >= total:
+                return self._json(409, {"error": "mesas llenas",
+                                        "reserva": None})
             r = crear_reserva("bolt", datos["telefono"], datos)
             return self._json(201, {"ok": True, "reserva": r})
+        if ruta == "/mesas":
+            try:
+                largo = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(largo) or b"{}")
+                total = int(data.get("total"))
+            except Exception:
+                return self._json(400, {"error": "falta total"})
+            if not 0 <= total <= 500:
+                return self._json(400, {"error": "total no válido"})
+            with lock:
+                menu_guardado.setdefault("config",{})["mesas"] = total
+                guardar("menu.json", menu_guardado)
+            return self._json(200, {"ok": True, "mesas_total": total})
         if SECRET and self.headers.get("X-Api-Key") != SECRET:
             return self._json(403, {"error": "clave incorrecta"})
         if ruta in ("/siguiente", "/terminada"):
