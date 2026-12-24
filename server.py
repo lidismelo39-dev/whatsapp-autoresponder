@@ -974,6 +974,15 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             data = {}
         query = data.get("query") or {}
+        if "senderMessage" in data or "senderMesage" in data:
+            # Auto Reply (gratis): {"senderName","senderMessage",...}
+            # -> {"data": [{"message": "..."}]}
+            sender = str(data.get("senderName") or "")
+            textos = responder(data.get("senderMessage")
+                               or data.get("senderMesage") or "",
+                               sender, sender)
+            return self._json(200, {"data": [{"message": t}
+                                             for t in textos]})
         sender = str(query.get("sender") or "")
         textos = responder(query.get("message", ""),
                            str(query.get("chatId") or sender), sender)
